@@ -1480,6 +1480,35 @@
         </select>
         <div id="sq_fixtures_list"></div>
       </div>
+
+      <!-- Import squad from team sheet image -->
+      <div class="card" style="margin-top:12px">
+        <div class="eyebrow">Import squad from team sheet image</div>
+        <p class="muted" style="font-size:.85rem">Upload a team sheet image or paste a URL — Claude reads the shirt numbers and surnames, matches them to your player database, then you confirm before anything is saved.</p>
+        <div class="row" style="gap:10px; flex-wrap:wrap; margin-top:8px">
+          <div style="flex:1; min-width:140px">
+            <label>Gameweek</label>
+            <select id="ts_gw" style="font-size:16px; padding:9px; border:1px solid var(--line); border-radius:10px; width:100%">
+              <option value="">Select gameweek…</option>
+            </select>
+          </div>
+          <div style="flex:2; min-width:160px">
+            <label>Fixture</label>
+            <select id="ts_fix" style="font-size:16px; padding:9px; border:1px solid var(--line); border-radius:10px; width:100%">
+              <option value="">Select gameweek first…</option>
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:12px">
+          <label style="display:block; margin-bottom:4px">Upload image</label>
+          <input type="file" id="ts_img" accept="image/*" style="display:block; margin-bottom:8px">
+          <div style="font-size:.8rem; color:var(--muted); margin:4px 0 6px; text-align:center">— or paste a URL —</div>
+          <input type="url" id="ts_url" placeholder="https://…" style="width:100%; font-size:15px; padding:8px 10px; border:1px solid var(--line); border-radius:9px; box-sizing:border-box; margin-bottom:12px">
+        </div>
+        <button class="btn navy" id="ts_extract_btn">Extract players from image</button>
+        <div id="ts_preview"></div>
+      </div>
+
       <div class="card">
         <div class="inline" style="justify-content:space-between; align-items:center">
           <div class="eyebrow">Live squad selections</div>
@@ -1549,29 +1578,6 @@
         </details>
       </div>
 
-      <!-- Import squad from team sheet image -->
-      <div class="card" style="margin-top:12px">
-        <div class="eyebrow">Import squad from team sheet image</div>
-        <p class="muted" style="font-size:.85rem">Upload a team sheet image (e.g. from Plat4rm) — Claude reads the shirt numbers and surnames, matches them to your player database, then you confirm before anything is saved.</p>
-        <div class="row" style="gap:10px; flex-wrap:wrap; margin-top:8px">
-          <div style="flex:1; min-width:140px">
-            <label>Gameweek</label>
-            <select id="ts_gw" style="font-size:16px; padding:9px; border:1px solid var(--line); border-radius:10px; width:100%">
-              <option value="">Select gameweek…</option>
-            </select>
-          </div>
-          <div style="flex:2; min-width:160px">
-            <label>Fixture</label>
-            <select id="ts_fix" style="font-size:16px; padding:9px; border:1px solid var(--line); border-radius:10px; width:100%">
-              <option value="">Select gameweek first…</option>
-            </select>
-          </div>
-        </div>
-        <label style="margin-top:12px; display:block">Team sheet image</label>
-        <input type="file" id="ts_img" accept="image/*" style="margin-bottom:12px; display:block">
-        <button class="btn navy" id="ts_extract_btn">Extract players from image</button>
-        <div id="ts_preview"></div>
-      </div>
     </section>
 
     <!-- PLAYER SEASON STATS -->
@@ -6548,24 +6554,31 @@ async function tsGwChange(){
 async function tsExtract(){
   const fixId = el('ts_fix')?.value;
   if(!fixId){ toast('Select a fixture first', true); return; }
+  const imageUrl = el('ts_url')?.value?.trim();
   const fileInput = el('ts_img');
-  if(!fileInput?.files?.length){ toast('Select an image first', true); return; }
-  const file = fileInput.files[0];
+  const hasFile = fileInput?.files?.length;
+  if(!imageUrl && !hasFile){ toast('Upload an image or paste a URL first', true); return; }
+
   const btn = el('ts_extract_btn');
   btn.disabled = true; btn.textContent = 'Extracting…';
   el('ts_preview').innerHTML = '<div class="empty">Reading image…</div>';
 
   try {
-    const base64 = await new Promise((resolve, reject)=>{
-      const reader = new FileReader();
-      reader.onload = ()=>resolve(reader.result.split(',')[1]);
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
+    let body;
+    if(imageUrl){
+      body = { imageUrl };
+    } else {
+      const file = fileInput.files[0];
+      const base64 = await new Promise((resolve, reject)=>{
+        const reader = new FileReader();
+        reader.onload = ()=>resolve(reader.result.split(',')[1]);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      body = { imageBase64: base64, mediaType: file.type || 'image/jpeg' };
+    }
 
-    const { data, error } = await sb.functions.invoke('extract-team-sheet', {
-      body: { imageBase64: base64, mediaType: file.type || 'image/jpeg' },
-    });
+    const { data, error } = await sb.functions.invoke('extract-team-sheet', { body });
 
     if(error) throw new Error(error.message || 'Edge function error');
     if(data?.error) throw new Error(data.error);
@@ -6595,43 +6608,63 @@ function renderTsPreview(fixId){
   if(!_tsImportPlan.length){ box.innerHTML=''; return; }
   const unmatched = _tsImportPlan.filter(r=>!r.playerId).length;
   const sortedPlayers = [...allPlayers].sort((a,b)=>a.name.localeCompare(b.name));
-  const opts = sortedPlayers.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('');
 
   box.innerHTML = `
     <div style="margin:16px 0 8px; font-weight:600; font-size:.85rem; letter-spacing:.06em; text-transform:uppercase; color:var(--muted)">${_tsImportPlan.length} players extracted</div>
     ${unmatched
-      ? `<div class="checkband" style="background:rgba(200,100,0,.08); border:1px solid rgba(200,100,0,.3); color:inherit; border-radius:8px; padding:8px 12px; font-size:.85rem; margin-bottom:8px">⚠️ ${unmatched} player${unmatched>1?'s':''} could not be matched automatically — assign below before confirming.</div>`
-      : `<div class="checkband" style="background:rgba(0,120,60,.08); border:1px solid rgba(0,120,60,.3); color:inherit; border-radius:8px; padding:8px 12px; font-size:.85rem; margin-bottom:8px">✅ All ${_tsImportPlan.length} players matched</div>`}
-    <div style="overflow-x:auto">
-    <table style="width:100%; border-collapse:collapse; font-size:.88rem">
-      <thead><tr style="border-bottom:2px solid var(--line)">
-        <th style="text-align:left; padding:4px 8px 8px; white-space:nowrap">#</th>
-        <th style="text-align:left; padding:4px 8px 8px">On sheet</th>
-        <th style="text-align:left; padding:4px 8px 8px">Matched player</th>
-      </tr></thead>
-      <tbody>
-        ${_tsImportPlan.map((r,i)=>`
-          <tr style="border-bottom:1px solid var(--line)">
-            <td style="padding:6px 8px; font-weight:700; white-space:nowrap">${r.number}</td>
-            <td style="padding:6px 8px; white-space:nowrap">${esc(r.surname)}</td>
-            <td style="padding:4px 8px">
-              <select data-ts-idx="${i}" style="width:100%; font-size:.85rem; padding:5px 6px; border:1px solid var(--line); border-radius:7px">
-                <option value="">— not matched —</option>
-                ${opts.replace(r.playerId ? `value="${r.playerId}"` : '___', `value="${r.playerId}" selected`)}
-              </select>
-            </td>
-          </tr>`).join('')}
-      </tbody>
-    </table>
+      ? `<div style="background:rgba(200,100,0,.08); border:1px solid rgba(200,100,0,.3); border-radius:8px; padding:8px 12px; font-size:.85rem; margin-bottom:8px">⚠️ ${unmatched} player${unmatched>1?'s':''} could not be matched automatically — search below before confirming.</div>`
+      : `<div style="background:rgba(0,120,60,.08); border:1px solid rgba(0,120,60,.3); border-radius:8px; padding:8px 12px; font-size:.85rem; margin-bottom:8px">✅ All ${_tsImportPlan.length} players matched</div>`}
+    <div style="display:grid; grid-template-columns:2rem 6rem 1fr; gap:0; font-size:.88rem">
+      <div style="font-weight:700; padding:4px 8px 8px; border-bottom:2px solid var(--line)">#</div>
+      <div style="font-weight:700; padding:4px 8px 8px; border-bottom:2px solid var(--line)">On sheet</div>
+      <div style="font-weight:700; padding:4px 8px 8px; border-bottom:2px solid var(--line)">Matched player</div>
+      ${_tsImportPlan.map((r,i)=>{
+        const matched = r.playerId ? sortedPlayers.find(p=>p.id===r.playerId) : null;
+        return `
+        <div style="padding:6px 8px; font-weight:700; border-bottom:1px solid var(--line); line-height:2">${r.number}</div>
+        <div style="padding:6px 8px; border-bottom:1px solid var(--line); line-height:2">${esc(r.surname)}</div>
+        <div style="padding:4px 8px; border-bottom:1px solid var(--line); position:relative" data-ts-pick="${i}">
+          <input type="text" class="ts-pick-inp"
+            placeholder="Type to search…"
+            value="${matched ? esc(matched.name) : ''}"
+            autocomplete="off"
+            style="width:100%; font-size:.85rem; padding:5px 8px; border:1px solid var(--line); border-radius:7px; box-sizing:border-box; background:var(--input,var(--card))">
+          <div class="ts-pick-drop" style="display:none; position:absolute; z-index:300; left:8px; right:8px; top:calc(100% - 4px); background:var(--card); border:1px solid var(--line); border-radius:8px; box-shadow:0 4px 16px rgba(0,0,0,.14); max-height:180px; overflow-y:auto">
+            <div class="ts-pick-opt" data-pid="" style="padding:7px 10px; cursor:pointer; font-size:.85rem; color:var(--muted); border-bottom:1px solid var(--line)">— clear match —</div>
+            ${sortedPlayers.map(p=>`<div class="ts-pick-opt" data-pid="${p.id}" style="padding:7px 10px; cursor:pointer; font-size:.85rem">${esc(p.name)}</div>`).join('')}
+          </div>
+        </div>`;
+      }).join('')}
     </div>
     <button class="btn navy" id="ts_confirm_btn" style="margin-top:12px">Confirm &amp; insert into squad</button>
   `;
 
-  // Pre-select matched players properly
-  box.querySelectorAll('[data-ts-idx]').forEach(sel=>{
-    const i = parseInt(sel.dataset.tsIdx, 10);
-    if(_tsImportPlan[i].playerId) sel.value = _tsImportPlan[i].playerId;
-    sel.onchange = ()=>{ _tsImportPlan[i].playerId = sel.value || null; };
+  box.querySelectorAll('[data-ts-pick]').forEach(wrap=>{
+    const idx = parseInt(wrap.dataset.tsPick, 10);
+    const inp = wrap.querySelector('.ts-pick-inp');
+    const drop = wrap.querySelector('.ts-pick-drop');
+    const opts = wrap.querySelectorAll('.ts-pick-opt');
+
+    function filterOpts(q){
+      const lq = q.toLowerCase();
+      opts.forEach(o=>{ o.style.display = (!lq || o.textContent.toLowerCase().includes(lq)) ? '' : 'none'; });
+    }
+
+    inp.addEventListener('focus', ()=>{ drop.style.display='block'; filterOpts(inp.value); });
+    inp.addEventListener('input', ()=>{ drop.style.display='block'; filterOpts(inp.value); });
+    inp.addEventListener('blur', ()=>{ setTimeout(()=>{ drop.style.display='none'; }, 180); });
+
+    opts.forEach(opt=>{
+      opt.addEventListener('mouseover', ()=>{ opt.style.background='var(--hover,rgba(0,0,0,.06))'; });
+      opt.addEventListener('mouseout',  ()=>{ opt.style.background=''; });
+      opt.addEventListener('mousedown', e=>{
+        e.preventDefault();
+        const pid = opt.dataset.pid;
+        _tsImportPlan[idx].playerId = pid || null;
+        inp.value = pid ? (sortedPlayers.find(p=>p.id===pid)?.name || '') : '';
+        drop.style.display = 'none';
+      });
+    });
   });
 
   el('ts_confirm_btn').onclick = ()=>tsConfirm(fixId);
@@ -7636,6 +7669,6 @@ document.getElementById('rolesSaveBtn').onclick = async () => {
     </div>
   </div>
 </div>
-<!-- v1.54 — adminfantasy.html -->
+<!-- v1.55 — adminfantasy.html -->
 </body>
 </html>
