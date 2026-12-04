@@ -1548,6 +1548,30 @@
           </div>
         </details>
       </div>
+
+      <!-- Import squad from team sheet image -->
+      <div class="card" style="margin-top:12px">
+        <div class="eyebrow">Import squad from team sheet image</div>
+        <p class="muted" style="font-size:.85rem">Upload a team sheet image (e.g. from Plat4rm) — Claude reads the shirt numbers and surnames, matches them to your player database, then you confirm before anything is saved.</p>
+        <div class="row" style="gap:10px; flex-wrap:wrap; margin-top:8px">
+          <div style="flex:1; min-width:140px">
+            <label>Gameweek</label>
+            <select id="ts_gw" style="font-size:16px; padding:9px; border:1px solid var(--line); border-radius:10px; width:100%">
+              <option value="">Select gameweek…</option>
+            </select>
+          </div>
+          <div style="flex:2; min-width:160px">
+            <label>Fixture</label>
+            <select id="ts_fix" style="font-size:16px; padding:9px; border:1px solid var(--line); border-radius:10px; width:100%">
+              <option value="">Select gameweek first…</option>
+            </select>
+          </div>
+        </div>
+        <label style="margin-top:12px; display:block">Team sheet image</label>
+        <input type="file" id="ts_img" accept="image/*" style="margin-bottom:12px; display:block">
+        <button class="btn navy" id="ts_extract_btn">Extract players from image</button>
+        <div id="ts_preview"></div>
+      </div>
     </section>
 
     <!-- PLAYER SEASON STATS -->
@@ -1760,7 +1784,7 @@ function wireNavButtons(){
       if(tab==='pastseasons'){ loadPastSeason(); }
       if(tab==='playerstats'){ loadPlayerStats(); }
       if(tab==='totw'){ loadTotw(); }
-      if(tab==='squads'){ loadSquads(); loadSquadFixtures(); }
+      if(tab==='squads'){ loadSquads(); loadSquadFixtures(); initTsImport(); }
       if(tab==='leaderboard'){ loadLeaderboard(); }
       if(tab==='mgrreport'){ loadMgrReport(); }
       if(tab==='sponsorreport'){ loadSponsorReport(); }
@@ -6491,6 +6515,143 @@ async function renderSquadFixtures(gwId){
   });
 }
 
+// ── Team sheet image import ──────────────────────────────────
+let _tsImportPlan = [];
+
+function initTsImport(){
+  const gwSel = el('ts_gw'); if(!gwSel) return;
+  if(gwSel.options.length > 1) return; // already populated
+  if(!gameweeks.length) return;
+  gwSel.innerHTML = '<option value="">Select gameweek…</option>' +
+    gameweeks.map(g=>`<option value="${g.id}">Week ${g.number}${g.status==='open'?' (open)':g.status==='scored'?' (scored)':''}</option>`).join('');
+  gwSel.onchange = ()=>tsGwChange();
+  el('ts_extract_btn') && (el('ts_extract_btn').onclick = tsExtract);
+}
+
+async function tsGwChange(){
+  const gwId = el('ts_gw')?.value;
+  const fixSel = el('ts_fix'); if(!fixSel) return;
+  fixSel.innerHTML = '<option value="">Loading…</option>';
+  el('ts_preview').innerHTML = '';
+  _tsImportPlan = [];
+  if(!gwId){ fixSel.innerHTML = '<option value="">Select gameweek first…</option>'; return; }
+  const { data } = await sb.from('fixtures').select('id,opponent,team_id').eq('gameweek_id', gwId);
+  if(!data||!data.length){ fixSel.innerHTML='<option value="">No fixtures this week</option>'; return; }
+  fixSel.innerHTML = '<option value="">Select fixture…</option>' +
+    data.map(f=>{
+      const team = allTeams.find(t=>t.id===f.team_id);
+      const label = team ? `${esc(team.name)} vs ${esc(f.opponent||'?')}` : `vs ${esc(f.opponent||'?')}`;
+      return `<option value="${f.id}">${label}</option>`;
+    }).join('');
+}
+
+async function tsExtract(){
+  const fixId = el('ts_fix')?.value;
+  if(!fixId){ toast('Select a fixture first', true); return; }
+  const fileInput = el('ts_img');
+  if(!fileInput?.files?.length){ toast('Select an image first', true); return; }
+  const file = fileInput.files[0];
+  const btn = el('ts_extract_btn');
+  btn.disabled = true; btn.textContent = 'Extracting…';
+  el('ts_preview').innerHTML = '<div class="empty">Reading image…</div>';
+
+  try {
+    const base64 = await new Promise((resolve, reject)=>{
+      const reader = new FileReader();
+      reader.onload = ()=>resolve(reader.result.split(',')[1]);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+
+    const { data, error } = await sb.functions.invoke('extract-team-sheet', {
+      body: { imageBase64: base64, mediaType: file.type || 'image/jpeg' },
+    });
+
+    if(error) throw new Error(error.message || 'Edge function error');
+    if(data?.error) throw new Error(data.error);
+    if(!data?.players?.length) throw new Error('No players found in image');
+
+    _tsImportPlan = data.players.map(p=>{
+      const sur = (p.surname||'').toLowerCase().trim();
+      const candidates = allPlayers.filter(pl=>{
+        const parts = pl.name.toLowerCase().trim().split(/\s+/);
+        return parts[parts.length-1] === sur || pl.name.toLowerCase().includes(sur);
+      });
+      const matched = candidates.length === 1 ? candidates[0] : null;
+      return { number: p.number, surname: p.surname, candidates, playerId: matched?.id||null };
+    });
+
+    renderTsPreview(fixId);
+  } catch(err){
+    toast(err.message || 'Extraction failed', true);
+    el('ts_preview').innerHTML = '';
+  } finally {
+    btn.disabled = false; btn.textContent = 'Extract players from image';
+  }
+}
+
+function renderTsPreview(fixId){
+  const box = el('ts_preview'); if(!box) return;
+  if(!_tsImportPlan.length){ box.innerHTML=''; return; }
+  const unmatched = _tsImportPlan.filter(r=>!r.playerId).length;
+  const sortedPlayers = [...allPlayers].sort((a,b)=>a.name.localeCompare(b.name));
+  const opts = sortedPlayers.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('');
+
+  box.innerHTML = `
+    <div style="margin:16px 0 8px; font-weight:600; font-size:.85rem; letter-spacing:.06em; text-transform:uppercase; color:var(--muted)">${_tsImportPlan.length} players extracted</div>
+    ${unmatched
+      ? `<div class="checkband" style="background:rgba(200,100,0,.08); border:1px solid rgba(200,100,0,.3); color:inherit; border-radius:8px; padding:8px 12px; font-size:.85rem; margin-bottom:8px">⚠️ ${unmatched} player${unmatched>1?'s':''} could not be matched automatically — assign below before confirming.</div>`
+      : `<div class="checkband" style="background:rgba(0,120,60,.08); border:1px solid rgba(0,120,60,.3); color:inherit; border-radius:8px; padding:8px 12px; font-size:.85rem; margin-bottom:8px">✅ All ${_tsImportPlan.length} players matched</div>`}
+    <div style="overflow-x:auto">
+    <table style="width:100%; border-collapse:collapse; font-size:.88rem">
+      <thead><tr style="border-bottom:2px solid var(--line)">
+        <th style="text-align:left; padding:4px 8px 8px; white-space:nowrap">#</th>
+        <th style="text-align:left; padding:4px 8px 8px">On sheet</th>
+        <th style="text-align:left; padding:4px 8px 8px">Matched player</th>
+      </tr></thead>
+      <tbody>
+        ${_tsImportPlan.map((r,i)=>`
+          <tr style="border-bottom:1px solid var(--line)">
+            <td style="padding:6px 8px; font-weight:700; white-space:nowrap">${r.number}</td>
+            <td style="padding:6px 8px; white-space:nowrap">${esc(r.surname)}</td>
+            <td style="padding:4px 8px">
+              <select data-ts-idx="${i}" style="width:100%; font-size:.85rem; padding:5px 6px; border:1px solid var(--line); border-radius:7px">
+                <option value="">— not matched —</option>
+                ${opts.replace(r.playerId ? `value="${r.playerId}"` : '___', `value="${r.playerId}" selected`)}
+              </select>
+            </td>
+          </tr>`).join('')}
+      </tbody>
+    </table>
+    </div>
+    <button class="btn navy" id="ts_confirm_btn" style="margin-top:12px">Confirm &amp; insert into squad</button>
+  `;
+
+  // Pre-select matched players properly
+  box.querySelectorAll('[data-ts-idx]').forEach(sel=>{
+    const i = parseInt(sel.dataset.tsIdx, 10);
+    if(_tsImportPlan[i].playerId) sel.value = _tsImportPlan[i].playerId;
+    sel.onchange = ()=>{ _tsImportPlan[i].playerId = sel.value || null; };
+  });
+
+  el('ts_confirm_btn').onclick = ()=>tsConfirm(fixId);
+}
+
+async function tsConfirm(fixId){
+  const toInsert = _tsImportPlan.filter(r=>r.playerId);
+  if(!toInsert.length){ toast('No matched players to insert', true); return; }
+  const skipped = _tsImportPlan.length - toInsert.length;
+  if(skipped > 0 && !confirm(`${skipped} player${skipped>1?'s':''} are unmatched and will be skipped. Insert the remaining ${toInsert.length}?`)) return;
+
+  const rows = toInsert.map(r=>({ fixture_id: fixId, player_id: r.playerId, shirt_number: r.number }));
+  const { error } = await sb.from('fixture_squad').upsert(rows, { onConflict: 'fixture_id,player_id' });
+  if(error){ toast(error.message, true); return; }
+
+  toast(`${rows.length} player${rows.length===1?'':' s'} added to squad${skipped?' ('+skipped+' skipped)':''}`);
+  el('ts_preview').innerHTML = '';
+  _tsImportPlan = [];
+}
+
 // ── SPONSOR BANNERS ───────────────────────────────────────────
 let allSponsors = [];
 async function loadSponsors(){
@@ -7475,6 +7636,6 @@ document.getElementById('rolesSaveBtn').onclick = async () => {
     </div>
   </div>
 </div>
-<!-- v1.53 — adminfantasy.html -->
+<!-- v1.54 — adminfantasy.html -->
 </body>
 </html>
