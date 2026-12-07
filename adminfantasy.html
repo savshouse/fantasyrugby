@@ -1061,6 +1061,41 @@
 
     <!-- MESSAGES -->
     <section id="messages">
+
+      <!-- HTML EMAIL SENDER -->
+      <div class="card" style="margin-bottom:12px">
+        <div class="eyebrow">📧 Send HTML email</div>
+        <p class="muted" style="font-size:.82rem; margin-top:4px">Compose or paste an HTML email and send it to all managers or a custom list of addresses.</p>
+        <div style="margin-top:12px">
+          <label for="hem_to">Send to</label>
+          <select id="hem_to" style="margin-bottom:10px">
+            <option value="all">All managers (with an email address)</option>
+            <option value="custom">Custom — enter addresses below</option>
+          </select>
+          <div id="hem_custom_wrap" style="display:none; margin-bottom:10px">
+            <label for="hem_custom">Email addresses (comma-separated)</label>
+            <input id="hem_custom" type="text" placeholder="alice@example.com, bob@example.com">
+          </div>
+          <label for="hem_subject">Subject</label>
+          <input id="hem_subject" placeholder="e.g. ONs Fantasy Rugby — Season 2 is coming">
+          <label for="hem_html" style="margin-top:10px; display:block">HTML body</label>
+          <textarea id="hem_html" rows="8" placeholder="Paste your HTML email here…" style="font-family:monospace; font-size:.78rem; resize:vertical"></textarea>
+        </div>
+        <div style="display:flex; gap:10px; margin-top:12px; flex-wrap:wrap; align-items:center">
+          <button class="btn sec small" onclick="hemPreview()">Preview</button>
+          <button class="btn navy" id="hem_send_btn" onclick="hemSend()">Send email</button>
+          <span id="hem_status" style="font-size:.82rem; color:var(--muted)"></span>
+        </div>
+        <!-- inline preview iframe -->
+        <div id="hem_preview_wrap" style="display:none; margin-top:14px; border:1px solid var(--line); border-radius:9px; overflow:hidden">
+          <div style="background:var(--line); padding:5px 10px; font-size:.72rem; color:var(--muted); display:flex; justify-content:space-between; align-items:center">
+            <span>Email preview</span>
+            <button class="btn sec small" style="padding:2px 8px; font-size:.72rem" onclick="el('hem_preview_wrap').style.display='none'">Close</button>
+          </div>
+          <iframe id="hem_preview_frame" style="width:100%; height:520px; border:none; display:block; background:#fff"></iframe>
+        </div>
+      </div>
+
       <details class="card" id="msg_compose_details" open>
         <summary style="cursor:pointer; list-style:none; display:flex; align-items:center; justify-content:space-between">
           <span class="eyebrow" style="margin:0">✉️ Send a message</span>
@@ -2784,6 +2819,68 @@ async function buildInvoicePdfBytes(invoiceId){
   const filename = `${inv.invoice_number}-${(inv.sponsor_name||'invoice').replace(/[^a-z0-9]+/gi,'-')}.pdf`;
   return { bytes: pdfBytes, filename, inv, total };
 }
+
+// ── HTML EMAIL SENDER ─────────────────────────────────────────
+
+el('hem_to').addEventListener('change', () => {
+  el('hem_custom_wrap').style.display = el('hem_to').value === 'custom' ? 'block' : 'none';
+});
+
+function hemPreview() {
+  const html = el('hem_html').value.trim();
+  if (!html) { toast('Paste some HTML first', true); return; }
+  const wrap = el('hem_preview_wrap');
+  const frame = el('hem_preview_frame');
+  wrap.style.display = 'block';
+  frame.srcdoc = html;
+  wrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+async function hemSend() {
+  const subject = el('hem_subject').value.trim();
+  const html    = el('hem_html').value.trim();
+  if (!subject) { toast('Enter a subject line', true); return; }
+  if (!html)    { toast('Paste the HTML body first', true); return; }
+
+  let recipients = [];
+  if (el('hem_to').value === 'all') {
+    const { data, error } = await sb.from('managers').select('name, email').not('email', 'is', null).neq('email', '');
+    if (error) { toast('Could not load managers: ' + error.message, true); return; }
+    recipients = (data || []).filter(m => m.email).map(m => ({ name: m.name, email: m.email }));
+  } else {
+    const raw = el('hem_custom').value.split(',').map(s => s.trim()).filter(Boolean);
+    if (!raw.length) { toast('Enter at least one email address', true); return; }
+    recipients = raw.map(email => ({ name: '', email }));
+  }
+
+  if (!recipients.length) { toast('No recipients found with an email address', true); return; }
+
+  const confirmed = confirm(`Send "${subject}" to ${recipients.length} recipient${recipients.length === 1 ? '' : 's'}?`);
+  if (!confirmed) return;
+
+  const btn = el('hem_send_btn');
+  const status = el('hem_status');
+  btn.disabled = true;
+  let sent = 0, failed = 0;
+
+  for (const r of recipients) {
+    status.textContent = `Sending ${sent + failed + 1} of ${recipients.length}…`;
+    const { data, error } = await sb.functions.invoke('send-invoice-email', {
+      body: { to: r.email, subject, html, text: '' }
+    });
+    if (error || (data && data.error)) { failed++; } else { sent++; }
+  }
+
+  btn.disabled = false;
+  status.textContent = '';
+  if (failed === 0) {
+    toast(`✓ Sent to ${sent} recipient${sent === 1 ? '' : 's'}`);
+  } else {
+    toast(`Sent ${sent}, failed ${failed} — check the console for details`, true);
+  }
+}
+
+// ── INVOICE EMAIL ─────────────────────────────────────────────
 
 async function emailInvoice(invoiceId){
   const inv = allInvoices.find(x=>x.id===invoiceId);
@@ -7669,6 +7766,6 @@ document.getElementById('rolesSaveBtn').onclick = async () => {
     </div>
   </div>
 </div>
-<!-- v1.55 — adminfantasy.html -->
+<!-- v1.56 — adminfantasy.html -->
 </body>
 </html>
