@@ -3782,6 +3782,19 @@ async function loadPlayerSeasonHistory(playerId, position){
   }).join('');
 }
 function closePModal(){ el('playerModal').classList.remove('show'); unlockBodyScroll(); }
+function mmPitchCard(player, weekPts, isCap, pos){
+  if(!player) return '';
+  const ini=(player.name||'?').trim().split(/\s+/).map(w=>w[0]).slice(0,2).join('').toUpperCase();
+  const avatar=player.avatar_url
+    ?`<img src="${esc(player.avatar_url)}" alt="${esc(player.name)}" style="width:100%;height:100%;border-radius:50%;object-fit:cover">`
+    :`<span>${ini}</span>`;
+  const avCls=pos==='forward'?'fwd':pos==='back'?'bck':'sub';
+  return `<div class="mmc">
+    <div class="mmc-av ${avCls}">${avatar}</div>
+    <div class="mmc-name">${esc(namePlain(player))}</div>
+    <div class="mmc-pts${isCap?' cap':''}">${isCap?'C · ':''}${weekPts} pts</div>
+  </div>`;
+}
 async function openMModal(m){
   // m: { manager_id, name, total_points, avatar_url, rank }
   const ini = (m.name||'?').trim().split(/\s+/).map(w=>w[0]).slice(0,2).join('').toUpperCase();
@@ -3826,6 +3839,59 @@ async function openMModal(m){
     extra = '<div class="pm-bd-title">No gameweeks scored yet</div>';
   }
   el('mmExtra').innerHTML = extra;
+  // Pitch view — fetch last scored gameweek squad for this manager
+  const { data:scoredGws } = await sb.from('gameweeks')
+    .select('id, number')
+    .eq('status', 'scored')
+    .order('number', { ascending: false })
+    .limit(1);
+  const scoredGw = scoredGws?.[0];
+  if(scoredGw){
+    const [{ data:sels }, { data:gwPts }] = await Promise.all([
+      sb.from('selections')
+        .select('player_id, role, bench_order, is_captain, is_vice')
+        .eq('manager_id', m.manager_id)
+        .eq('gameweek_id', scoredGw.id),
+      sb.from('point_log')
+        .select('player_id, points')
+        .eq('manager_id', m.manager_id)
+        .eq('gameweek_id', scoredGw.id)
+    ]);
+    if(sels && sels.length && el('managerModal').classList.contains('show')){
+      const ptsById={};
+      (gwPts||[]).forEach(r=>{ ptsById[r.player_id]=(ptsById[r.player_id]||0)+r.points; });
+      const starters=sels.filter(s=>s.role==='starter');
+      const bench=sels.filter(s=>s.role==='bench').sort((a,b)=>(a.bench_order||0)-(b.bench_order||0));
+      const fwds=starters.filter(s=>playerById[s.player_id]?.position==='forward');
+      const bcks=starters.filter(s=>playerById[s.player_id]?.position!=='forward');
+      const gwTotal=sels.reduce((t,s)=>t+(ptsById[s.player_id]||0),0);
+      const renderRow=(arr,pos)=>arr.map(s=>mmPitchCard(playerById[s.player_id],ptsById[s.player_id]||0,s.is_captain,pos)).join('');
+      const pitchHTML=`<div class="mm-pitch-section">
+        <div class="mm-pitch-head">
+          <div class="mm-pitch-title">GW${scoredGw.number} squad</div>
+          <div class="mm-pitch-sub">${gwTotal} pts this week</div>
+        </div>
+        <div class="mm-pitch-wrap">
+          <svg style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none" viewBox="0 0 320 220" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
+            <rect x="0" y="0" width="320" height="220" fill="#3a8c42"/>
+            <rect x="0" y="0" width="320" height="28" fill="#3d9447"/>
+            <rect x="0" y="55" width="320" height="28" fill="#3d9447"/>
+            <rect x="0" y="110" width="320" height="28" fill="#3d9447"/>
+            <rect x="0" y="165" width="320" height="28" fill="#3d9447"/>
+            <rect x="0" y="109" width="320" height="2" fill="rgba(255,255,255,.7)"/>
+            <rect x="2" y="0" width="2" height="220" fill="rgba(255,255,255,.5)"/>
+            <rect x="316" y="0" width="2" height="220" fill="rgba(255,255,255,.5)"/>
+          </svg>
+          <div class="mm-pitch-rows">
+            <div><div class="mm-pitch-row-lbl">Forwards</div><div class="mm-pitch-row">${renderRow(fwds,'forward')}</div></div>
+            <div><div class="mm-pitch-row-lbl">Backs</div><div class="mm-pitch-row">${renderRow(bcks,'back')}</div></div>
+            <div><div class="mm-pitch-row-lbl">Subs</div><div class="mm-pitch-row">${renderRow(bench,'sub')}</div></div>
+          </div>
+        </div>
+      </div>`;
+      el('mmExtra').innerHTML = extra + pitchHTML;
+    }
+  }
 }
 function closeMModal(){ el('managerModal').classList.remove('show'); unlockBodyScroll(); }
 document.addEventListener('keydown', e=>{ if(e.key==='Escape'){ closePModal(); closeMModal(); closeFixModal(); } });
@@ -4288,6 +4354,22 @@ boot();
 .pm-sponsor img{height:36px;max-width:80px;object-fit:contain;flex:0 0 auto}
 .pm-sponsor-text{font-size:.8rem;color:var(--muted);line-height:1.4}
 .pm-sponsor-text b{color:var(--ink);display:block;font-size:.88rem}
+.mm-pitch-section{margin:8px -20px 0;border-top:1px solid #ede8e1}
+.mm-pitch-head{display:flex;justify-content:space-between;align-items:center;padding:9px 20px 7px}
+.mm-pitch-title{font-size:.6rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#aab}
+.mm-pitch-sub{font-family:'Barlow Condensed',sans-serif;font-size:.9rem;font-weight:700;color:var(--crimson)}
+.mm-pitch-wrap{position:relative;overflow:hidden;padding:8px 6px 10px}
+.mm-pitch-rows{position:relative;z-index:1;display:flex;flex-direction:column;gap:7px}
+.mm-pitch-row-lbl{font-size:.58rem;font-weight:700;text-transform:uppercase;letter-spacing:.1em;color:rgba(255,255,255,.65);text-align:center;margin-bottom:3px}
+.mm-pitch-row{display:flex;justify-content:center;gap:4px;flex-wrap:wrap}
+.mmc{width:66px;text-align:center;min-width:0}
+.mmc-av{width:42px;height:42px;border-radius:50%;margin:0 auto 2px;display:flex;align-items:center;justify-content:center;font-family:'Barlow Condensed',sans-serif;font-size:.75rem;font-weight:900;color:#fff;overflow:hidden}
+.mmc-av.fwd{background:var(--crimson)}
+.mmc-av.bck{background:var(--navy)}
+.mmc-av.sub{background:#555}
+.mmc-name{font-size:.58rem;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.2}
+.mmc-pts{font-size:.62rem;background:rgba(0,0,0,.35);color:#fff;border-radius:3px;padding:1px 4px;margin-top:1px;display:inline-block;font-family:'Barlow Condensed',sans-serif;font-weight:700}
+.mmc-pts.cap{background:var(--gold,#D4A017);color:#1B2A4A}
 </style>
 <!-- ── Cropper modal ── -->
 <div id="cropperModal">
@@ -4395,6 +4477,6 @@ boot();
     <button class="btn ghost block" id="idleLogoutBtn" style="margin-top:8px">Sign out now</button>
   </div>
 </div>
-<!-- v1.19 — manager.html -->
+<!-- v1.20 — manager.html -->
 </body>
 </html>
